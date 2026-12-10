@@ -1,0 +1,90 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: vaultx-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: vaultx
+      POSTGRES_PASSWORD: vaultx_secret
+      POSTGRES_DB: vaultx
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vaultx -d vaultx"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  minio:
+    image: minio/minio:latest
+    container_name: vaultx-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: vaultx_minio
+      MINIO_ROOT_PASSWORD: vaultx_minio_secret
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - miniodata:/data
+
+  minio-init:
+    image: minio/mc:latest
+    depends_on:
+      - minio
+    entrypoint: >
+      /bin/sh -c "
+      sleep 4;
+      mc alias set local http://minio:9000 vaultx_minio vaultx_minio_secret;
+      mc mb -p local/vaultx-private || true;
+      mc anonymous set none local/vaultx-private;
+      exit 0;
+      "
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: vaultx-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      USE_PGLITE: "false"
+      DATABASE_URL: postgresql://vaultx:vaultx_secret@postgres:5432/vaultx?schema=public
+      CORS_ORIGIN: http://localhost:5173
+      APP_URL: http://localhost:5173
+      STORAGE_DRIVER: s3
+      S3_ENDPOINT: http://minio:9000
+      S3_REGION: us-east-1
+      S3_BUCKET: vaultx-private
+      S3_ACCESS_KEY: vaultx_minio
+      S3_SECRET_KEY: vaultx_minio_secret
+      S3_FORCE_PATH_STYLE: "true"
+      SESSION_SECRET: ${SESSION_SECRET:-change_me_in_production_64_chars_minimum_vaultx_session_secret_key}
+      FILE_ENCRYPTION_KEY: ${FILE_ENCRYPTION_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      SIGNED_URL_SECRET: ${SIGNED_URL_SECRET:-change_me_signed_url_secret_in_production_vaultx_1234567890}
+      BLIND_INDEX_PEPPER: ${BLIND_INDEX_PEPPER:-change_me_blind_index_pepper_in_production_vaultx_0987654321}
+    ports:
+      - "4000:4000"
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: vaultx-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "5173:80"
+
+volumes:
+  pgdata:
+  miniodata:

@@ -1,0 +1,14 @@
+node_modules/
+dist/
+build/
+.netlify/
+.env
+.env.*
+!.env.example
+data/
+*.log
+*.tsbuildinfo
+.DS_Store
+sicurera-frontend-dist.zip
+backend/prisma/dev.db
+backend/src/generated/

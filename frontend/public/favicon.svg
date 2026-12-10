@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none">
+  <defs>
+    <linearGradient id="sShield" x1="16" y1="10" x2="104" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22D3EE"/>
+      <stop offset="55%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#1D4ED8"/>
+    </linearGradient>
+    <linearGradient id="sRibbon" x1="34" y1="28" x2="86" y2="92" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="50%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#E0F2FE"/>
+    </linearGradient>
+  </defs>
+  <rect width="120" height="120" rx="28" fill="#070E1F"/>
+  <path d="M60 12 L98 26 V58 C98 83 82 101 60 110 C38 101 22 83 22 58 V26 L60 12 Z" fill="#0B162C" stroke="url(#sShield)" stroke-width="5"/>
+  <path d="M77 38 L60 28 L42 38 V52 L77 68 V82 L60 92 L42 82" stroke="url(#sRibbon)" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="52" y="54" width="16" height="13" rx="3" fill="#22D3EE"/>
+  <path d="M55 54 V50 A5 5 0 0 1 65 50 V54" stroke="#22D3EE" stroke-width="2.5"/>
+  <circle cx="60" cy="60.5" r="1.8" fill="#070E1F"/>
+</svg>

@@ -1,0 +1,250 @@
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["driverAdapters"]
+  binaryTargets   = ["native", "rhel-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ResourceType {
+  FOLDER
+  DOCUMENT
+  CREDENTIAL
+  NOTE
+  PERSONAL_INFO
+}
+
+model User {
+  id                       String    @id @default(uuid())
+  fullName                 String    @map("full_name")
+  email                    String    @unique
+  phoneNumber              String?   @map("phone_number")
+  username                 String    @unique
+  passwordHash             String    @map("password_hash")
+  emailVerified            Boolean   @default(false) @map("email_verified")
+  emailVerificationToken   String?   @map("email_verification_token")
+  emailVerificationExpires DateTime? @map("email_verification_expires")
+  passwordResetToken       String?   @map("password_reset_token")
+  passwordResetExpires     DateTime? @map("password_reset_expires")
+  failedLoginAttempts      Int       @default(0) @map("failed_login_attempts")
+  lockedUntil              DateTime? @map("locked_until")
+  storageUsedBytes         BigInt    @default(0) @map("storage_used_bytes")
+  autoLockMinutes          Int       @default(15) @map("auto_lock_minutes")
+  themePreference          String    @default("dark") @map("theme_preference")
+  createdAt                DateTime  @default(now()) @map("created_at")
+  updatedAt                DateTime  @updatedAt @map("updated_at")
+
+  vault               Vault?
+  sessions            Session[]
+  folders             Folder[]
+  documents           Document[]
+  credentials         Credential[]
+  secureNotes         SecureNote[]
+  personalInformation PersonalInformation[]
+  favorites           Favorite[]
+  trashItems          TrashItem[]
+  auditLogs           AuditLog[]
+
+  @@map("users")
+}
+
+model Session {
+  id           String   @id @default(uuid())
+  userId       String   @map("user_id")
+  tokenHash    String   @unique @map("token_hash")
+  deviceName   String   @map("device_name")
+  ipAddress    String   @map("ip_address")
+  userAgent    String   @map("user_agent")
+  rememberMe   Boolean  @default(false) @map("remember_me")
+  expiresAt    DateTime @map("expires_at")
+  lastActiveAt DateTime @default(now()) @map("last_active_at")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model Vault {
+  id                 String   @id @default(uuid())
+  userId             String   @unique @map("user_id")
+  encryptionVersion  Int      @default(1) @map("encryption_version")
+  keySetupComplete   Boolean  @default(false) @map("key_setup_complete")
+  wrappedVaultKey    String?  @map("wrapped_vault_key")
+  keyWrapNonce       String?  @map("key_wrap_nonce")
+  kdfSalt            String?  @map("kdf_salt")
+  kdfParams          Json?    @map("kdf_params")
+  recoveryWrappedKey String?  @map("recovery_wrapped_key")
+  recoveryNonce      String?  @map("recovery_nonce")
+  recoverySalt       String?  @map("recovery_salt")
+  keyCheckCipher     String?  @map("key_check_cipher")
+  keyCheckNonce      String?  @map("key_check_nonce")
+  createdAt          DateTime @default(now()) @map("created_at")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("vaults")
+}
+
+model Folder {
+  id             String    @id @default(uuid())
+  userId         String    @map("user_id")
+  parentFolderId String?   @map("parent_folder_id")
+  folderName     String    @map("folder_name")
+  color          String    @default("#6366F1")
+  isDeleted      Boolean   @default(false) @map("is_deleted")
+  deletedAt      DateTime? @map("deleted_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  user         User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  parentFolder Folder?    @relation("FolderHierarchy", fields: [parentFolderId], references: [id], onDelete: Cascade)
+  subFolders   Folder[]   @relation("FolderHierarchy")
+  documents    Document[]
+
+  @@index([userId, parentFolderId, isDeleted])
+  @@index([userId, folderName])
+  @@map("folders")
+}
+
+model Document {
+  id                String    @id @default(uuid())
+  userId            String    @map("user_id")
+  folderId          String?   @map("folder_id")
+  title             String
+  encryptedMetadata String    @map("encrypted_metadata")
+  metadataNonce     String    @map("metadata_nonce")
+  storageKey        String    @unique @map("storage_key")
+  mimeType          String    @map("mime_type")
+  fileSize          Int       @map("file_size")
+  fileHash          String    @map("file_hash")
+  encryptionVersion Int       @default(1) @map("encryption_version")
+  searchTokens      String[]  @default([]) @map("search_tokens")
+  isDeleted         Boolean   @default(false) @map("is_deleted")
+  deletedAt         DateTime? @map("deleted_at")
+  lastAccessedAt    DateTime? @map("last_accessed_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  folder Folder? @relation(fields: [folderId], references: [id], onDelete: SetNull)
+
+  @@index([userId, folderId, isDeleted])
+  @@index([userId, createdAt])
+  @@map("documents")
+}
+
+model Credential {
+  id                String    @id @default(uuid())
+  userId            String    @map("user_id")
+  encryptedPayload  String    @map("encrypted_payload")
+  nonce             String
+  encryptionVersion Int       @default(1) @map("encryption_version")
+  searchTokens      String[]  @default([]) @map("search_tokens")
+  isDeleted         Boolean   @default(false) @map("is_deleted")
+  deletedAt         DateTime? @map("deleted_at")
+  lastAccessedAt    DateTime? @map("last_accessed_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isDeleted])
+  @@index([userId, createdAt])
+  @@map("credentials")
+}
+
+model SecureNote {
+  id                String    @id @default(uuid())
+  userId            String    @map("user_id")
+  encryptedPayload  String    @map("encrypted_payload")
+  nonce             String
+  encryptionVersion Int       @default(1) @map("encryption_version")
+  isPinned          Boolean   @default(false) @map("is_pinned")
+  searchTokens      String[]  @default([]) @map("search_tokens")
+  isDeleted         Boolean   @default(false) @map("is_deleted")
+  deletedAt         DateTime? @map("deleted_at")
+  lastAccessedAt    DateTime? @map("last_accessed_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isDeleted, isPinned])
+  @@index([userId, createdAt])
+  @@map("secure_notes")
+}
+
+model PersonalInformation {
+  id                String    @id @default(uuid())
+  userId            String    @map("user_id")
+  category          String
+  encryptedPayload  String    @map("encrypted_payload")
+  nonce             String
+  encryptionVersion Int       @default(1) @map("encryption_version")
+  searchTokens      String[]  @default([]) @map("search_tokens")
+  isDeleted         Boolean   @default(false) @map("is_deleted")
+  deletedAt         DateTime? @map("deleted_at")
+  lastAccessedAt    DateTime? @map("last_accessed_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, category, isDeleted])
+  @@index([userId, createdAt])
+  @@map("personal_information")
+}
+
+model Favorite {
+  id           String       @id @default(uuid())
+  userId       String       @map("user_id")
+  resourceType ResourceType @map("resource_type")
+  resourceId   String       @map("resource_id")
+  createdAt    DateTime     @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, resourceType, resourceId])
+  @@index([userId])
+  @@map("favorites")
+}
+
+model TrashItem {
+  id                    String       @id @default(uuid())
+  userId                String       @map("user_id")
+  resourceType          ResourceType @map("resource_type")
+  resourceId            String       @map("resource_id")
+  encryptedLabel        String?      @map("encrypted_label")
+  labelNonce            String?      @map("label_nonce")
+  deletedAt             DateTime     @default(now()) @map("deleted_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, resourceType, resourceId])
+  @@index([userId, deletedAt])
+  @@map("trash")
+}
+
+model AuditLog {
+  id           String   @id @default(uuid())
+  userId       String   @map("user_id")
+  action       String
+  resourceType String?  @map("resource_type")
+  resourceId   String?  @map("resource_id")
+  ipAddress    String?  @map("ip_address")
+  userAgent    String?  @map("user_agent")
+  metadata     Json?
+  timestamp    DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, timestamp])
+  @@map("audit_logs")
+}
