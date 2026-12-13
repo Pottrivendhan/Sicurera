@@ -83,7 +83,7 @@ const sessionSecret = requireSecret(
 );
 
 export const env = {
-  nodeEnv: process.env.NODE_ENV || 'development',
+  nodeEnv: isProd ? 'production' : process.env.NODE_ENV || 'development',
   isProd,
   port: Number(process.env.PORT || 4000),
   appUrl: process.env.APP_URL || process.env.URL || 'http://localhost:5173',
