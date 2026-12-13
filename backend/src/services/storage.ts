@@ -11,6 +11,7 @@ import {
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { env } from '../config/env.js';
+import { HttpError } from '../middleware/errorHandler.js';
 import { encryptBufferAtRest, decryptBufferAtRest } from '../utils/crypto.js';
 
 export interface StorageProvider {
@@ -108,7 +109,8 @@ export class CloudflareR2Provider implements StorageProvider {
 
   constructor(config: R2Config, customClient?: S3Client) {
     if (!config.bucket || !config.endpoint || !config.accessKeyId || !config.secretAccessKey) {
-      throw new Error(
+      throw new HttpError(
+        503,
         'Cloudflare R2 is not configured. Set R2_ACCOUNT_ID/R2_ENDPOINT, R2_BUCKET_NAME, R2_ACCESS_KEY_ID, and R2_SECRET_ACCESS_KEY.'
       );
     }

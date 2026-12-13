@@ -19,7 +19,7 @@ import {
   Calendar,
   Search,
 } from 'lucide-react';
-import { apiFetchBlob, apiRequest } from '../lib/api';
+import { ApiError, apiFetchBlob, apiRequest } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
 import { useVault } from '../contexts/VaultContext';
 import {
@@ -447,7 +447,7 @@ export function DocumentsPage() {
           uploadedViaDirectR2 = true;
         }
       } catch (directErr) {
-        if (directErr instanceof Error && directErr.message.includes('quota')) {
+        if (directErr instanceof ApiError || (directErr instanceof Error && directErr.message.includes('quota'))) {
           throw directErr;
         }
       }
