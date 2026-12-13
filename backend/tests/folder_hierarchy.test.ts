@@ -40,18 +40,26 @@ async function uploadPdfBatch(
   folderId: string | null,
   prefix: string
 ) {
-  const req = agent.post('/api/documents/upload').set('X-CSRF-Token', csrf);
+  const req = agent
+    .post('/api/documents/upload')
+    .set('X-CSRF-Token', csrf)
+    .field('clientEncrypted', 'true')
+    .field('encryptionVersion', '3');
   if (folderId) {
     req.field('folderId', folderId);
   }
   const metaItems = [];
   for (let i = 1; i <= count; i++) {
-    const pdfBuf = Buffer.from(`%PDF-1.4\n${prefix}-${i}\n%%EOF`);
-    req.attach('files', pdfBuf, { filename: `${prefix}-${i}.pdf`, contentType: 'application/pdf' });
+    const cipherBuf = Buffer.concat([
+      Buffer.from([0x56, 0x58, 0x33, 0x01]),
+      Buffer.from(`ZK_CIPHER_${prefix}_${i}`.padEnd(32, '_')),
+    ]);
+    req.attach('files', cipherBuf, { filename: `${prefix}-${i}.pdf`, contentType: 'application/octet-stream' });
     metaItems.push({
-      title: `${prefix}-${i}`,
+      title: 'Encrypted Document',
       encryptedMetadata: `cipher_${prefix}_${i}`,
       metadataNonce: `nonce_${prefix}_${i}`,
+      encryptionVersion: 3,
       searchTokens: [],
     });
   }

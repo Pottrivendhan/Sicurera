@@ -208,14 +208,14 @@ export function SettingsPage() {
             mimeType: d.mimeType,
             fileSize: d.fileSize,
             createdAt: d.createdAt,
-            metadata: await decryptJson(keys.dek, d.encryptedMetadata, d.metadataNonce).catch(() => null),
+            metadata: await decryptJson(keys, d.encryptedMetadata, d.metadataNonce, 'document-meta').catch(() => null),
           }))
         ),
         credentials: await Promise.all(
           raw.credentials.map(async (c) => ({
             id: c.id,
             createdAt: c.createdAt,
-            data: await decryptJson(keys.dek, c.encryptedPayload, c.nonce).catch(() => null),
+            data: await decryptJson(keys, c.encryptedPayload, c.nonce, 'credential').catch(() => null),
           }))
         ),
         notes: await Promise.all(
@@ -223,7 +223,7 @@ export function SettingsPage() {
             id: n.id,
             isPinned: n.isPinned,
             createdAt: n.createdAt,
-            data: await decryptJson(keys.dek, n.encryptedPayload, n.nonce).catch(() => null),
+            data: await decryptJson(keys, n.encryptedPayload, n.nonce, 'note').catch(() => null),
           }))
         ),
         personalInfo: await Promise.all(
@@ -231,7 +231,7 @@ export function SettingsPage() {
             id: p.id,
             category: p.category,
             createdAt: p.createdAt,
-            data: await decryptJson(keys.dek, p.encryptedPayload, p.nonce).catch(() => null),
+            data: await decryptJson(keys, p.encryptedPayload, p.nonce, 'personal-info').catch(() => null),
           }))
         ),
       };

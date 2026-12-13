@@ -59,9 +59,10 @@ export function TrashPage() {
         let title = 'Encrypted Document';
         try {
           const meta = await decryptJson<DecryptedDocumentMetadata>(
-            keys!.dek,
+            keys!,
             d.encryptedMetadata,
-            d.metadataNonce
+            d.metadataNonce,
+            'document-meta'
           );
           title = meta.title;
         } catch {
@@ -72,7 +73,7 @@ export function TrashPage() {
       for (const c of query.data!.credentials) {
         let title = 'Encrypted Credential';
         try {
-          const p = await decryptJson<DecryptedCredentialPayload>(keys!.dek, c.encryptedPayload, c.nonce);
+          const p = await decryptJson<DecryptedCredentialPayload>(keys!, c.encryptedPayload, c.nonce, 'credential');
           title = p.websiteName;
         } catch {
           // fallback
@@ -82,7 +83,7 @@ export function TrashPage() {
       for (const n of query.data!.notes) {
         let title = 'Encrypted Note';
         try {
-          const p = await decryptJson<DecryptedNotePayload>(keys!.dek, n.encryptedPayload, n.nonce);
+          const p = await decryptJson<DecryptedNotePayload>(keys!, n.encryptedPayload, n.nonce, 'note');
           title = p.title;
         } catch {
           // fallback
@@ -93,9 +94,10 @@ export function TrashPage() {
         let title = 'Encrypted Personal Info';
         try {
           const payload = await decryptJson<DecryptedPersonalInfoPayload>(
-            keys!.dek,
+            keys!,
             p.encryptedPayload,
-            p.nonce
+            p.nonce,
+            'personal-info'
           );
           title = payload.label;
         } catch {

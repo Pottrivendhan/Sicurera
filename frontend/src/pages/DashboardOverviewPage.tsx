@@ -104,9 +104,10 @@ export function DashboardOverviewPage() {
       for (const d of data!.recentDocuments) {
         try {
           const meta = await decryptJson<DecryptedDocumentMetadata>(
-            keys!.dek,
+            keys!,
             d.encryptedMetadata,
-            d.metadataNonce
+            d.metadataNonce,
+            'document-meta'
           );
           docsOut.push({
             id: d.id,
@@ -137,7 +138,7 @@ export function DashboardOverviewPage() {
 
       for (const c of data!.recentCredentials) {
         try {
-          const p = await decryptJson<DecryptedCredentialPayload>(keys!.dek, c.encryptedPayload, c.nonce);
+          const p = await decryptJson<DecryptedCredentialPayload>(keys!, c.encryptedPayload, c.nonce, 'credential');
           const s = evaluatePasswordStrength(p.password);
           if (s.score >= 3) strongCount++;
           else weakCount++;
@@ -155,7 +156,7 @@ export function DashboardOverviewPage() {
       }
       for (const n of data!.recentNotes) {
         try {
-          const p = await decryptJson<DecryptedNotePayload>(keys!.dek, n.encryptedPayload, n.nonce);
+          const p = await decryptJson<DecryptedNotePayload>(keys!, n.encryptedPayload, n.nonce, 'note');
           itemsOut.push({
             id: n.id,
             type: 'Secure Note',

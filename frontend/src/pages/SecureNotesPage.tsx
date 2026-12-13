@@ -70,7 +70,7 @@ export function SecureNotesPage() {
       const out: DecryptedNoteView[] = [];
       for (const raw of query.data!.notes) {
         try {
-          const data = await decryptJson<DecryptedNotePayload>(keys!.dek, raw.encryptedPayload, raw.nonce);
+          const data = await decryptJson<DecryptedNotePayload>(keys!, raw.encryptedPayload, raw.nonce, 'note');
           out.push({ raw, data });
         } catch {
           // skip
@@ -121,7 +121,7 @@ export function SecureNotesPage() {
         tags,
         content,
       };
-      const encrypted = await encryptJson(keys.dek, payload);
+      const encrypted = await encryptJson(keys, payload, 'note', editingId || undefined);
       const searchTokens = await buildBlindSearchTokens(keys.searchKey, [
         payload.title,
         payload.category,

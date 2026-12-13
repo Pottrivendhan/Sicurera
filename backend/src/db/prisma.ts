@@ -160,7 +160,10 @@ export async function initDatabase(): Promise<void> {
       prismaInstance = createPostgresPrismaClient();
     }
     if (!initPromise) {
-      initPromise = prismaInstance.$connect();
+      initPromise = prismaInstance.$connect().catch((err) => {
+        initPromise = null;
+        throw err;
+      });
     }
     await initPromise;
     return;

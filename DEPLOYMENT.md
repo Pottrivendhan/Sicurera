@@ -32,7 +32,7 @@ Open **Netlify Dashboard → SICURERA → Project configuration → Environment 
 | :--- | :--- |
 | `NODE_ENV` | `production` |
 | `USE_PGLITE` | `false` |
-| `DATABASE_URL` | Supabase PostgreSQL URI (`?sslmode=require`) |
+| `DATABASE_URL` | Supabase **Session Pooler** URI (`postgresql://postgres.<PROJECT_REF>:<PASSWORD>@aws-1-ap-northeast-1.pooler.supabase.com:5432/postgres?sslmode=require`) — *required for IPv4 AWS Lambda compatibility on Netlify and compatible with Prisma 6.4.1 without `DIRECT_URL`* |
 | `SESSION_SECRET` | 64-char random secret for session signing |
 | `CSRF_SECRET` | 64-char random secret for CSRF protection |
 | `FILE_ENCRYPTION_KEY` | 64-char hex key (separate from R2 credentials) |

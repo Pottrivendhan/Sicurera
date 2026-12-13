@@ -10,6 +10,7 @@
     "db:generate": "prisma generate",
     "db:push": "prisma db push",
     "db:migrate": "prisma migrate deploy",
+    "db:verify": "node scripts/verify-db.mjs",
     "test": "vitest run"
   },
   "dependencies": {

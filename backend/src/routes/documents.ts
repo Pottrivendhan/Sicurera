@@ -30,11 +30,41 @@ const upload = multer({
 });
 
 const metadataItemSchema = z.object({
+  docId: z.string().uuid().optional(),
   title: z.string().trim().min(1).max(200).optional(),
-  encryptedMetadata: z.string().min(8).max(32000),
+  encryptedMetadata: z.string().min(8).max(48000),
   metadataNonce: z.string().min(8).max(128),
+  mimeType: z.string().trim().max(160).optional(),
+  fileSize: z.number().int().positive().optional(),
+  fileHash: z.string().length(64).optional(),
+  encryptionVersion: z.number().int().min(2).max(3).optional(),
   searchTokens: z.array(z.string().max(128)).max(100).optional().default([]),
 });
+
+function assertValidClientCiphertextBuffer(buf: Buffer, encryptionVersion: number): void {
+  if (buf.length < 28) {
+    throw new HttpError(400, 'Encrypted file payload is too short');
+  }
+  if (encryptionVersion === 3) {
+    // Must carry authenticated chunked header magic "VX3\x01"
+    if (buf[0] !== 0x56 || buf[1] !== 0x58 || buf[2] !== 0x33 || buf[3] !== 0x01) {
+      throw new HttpError(400, 'Invalid chunked zero-knowledge ciphertext format');
+    }
+    return;
+  }
+  // Reject obvious unencrypted plaintext signatures disguised as client ciphertext
+  const ascii4 = buf.subarray(0, 5).toString('latin1');
+  if (
+    ascii4.startsWith('%PDF-') ||
+    ascii4.startsWith('MZ') ||
+    ascii4.startsWith('\x7fELF') ||
+    (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) ||
+    (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) ||
+    (buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04)
+  ) {
+    throw new HttpError(400, 'Plaintext document binaries are rejected; client-side encryption required');
+  }
+}
 
 const updateDocSchema = z.object({
   title: z.string().trim().min(1).max(200).optional(),
@@ -66,9 +96,14 @@ documentsRouter.get('/signed-download', async (req, res, next) => {
     }
 
     const storage = getStorageAdapter();
-    const fileBuf = await storage.getDecryptedObject(doc.storageKey, `${doc.userId}:${doc.id}`);
+    const isClientEncrypted = doc.encryptionVersion >= 2;
+    const fileBuf =
+      isClientEncrypted && storage.getRawObject
+        ? await storage.getRawObject(doc.storageKey)
+        : await storage.getDecryptedObject(doc.storageKey, `${doc.userId}:${doc.id}`);
 
-    res.setHeader('Content-Type', doc.mimeType);
+    res.setHeader('Content-Type', isClientEncrypted ? 'application/octet-stream' : doc.mimeType);
+    res.setHeader('X-Vault-Client-Encrypted', isClientEncrypted ? '1' : '0');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'no-store, private');
     res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
@@ -289,9 +324,10 @@ documentsRouter.post('/confirm-upload', async (req, res, next) => {
     const data = z
       .object({
         uploadToken: z.string().min(20),
-        encryptedMetadata: z.string().min(8).max(32000),
+        encryptedMetadata: z.string().min(8).max(48000),
         metadataNonce: z.string().min(8).max(128),
         fileHash: z.string().length(64),
+        encryptionVersion: z.number().int().min(2).max(3).optional().default(3),
         searchTokens: z.array(z.string().max(128)).max(100).optional().default([]),
       })
       .parse(req.body);
@@ -322,7 +358,7 @@ documentsRouter.post('/confirm-upload', async (req, res, next) => {
           mimeType: claims.mimeType,
           fileSize: claims.fileSize,
           fileHash: data.fileHash,
-          encryptionVersion: 2, // Client-side AES-256-GCM direct R2 object
+          encryptionVersion: data.encryptionVersion,
           searchTokens: data.searchTokens,
         },
       }),
@@ -337,7 +373,11 @@ documentsRouter.post('/confirm-upload', async (req, res, next) => {
       action: 'DOCUMENT_UPLOADED',
       resourceType: 'DOCUMENT',
       resourceId: doc.id,
-      metadata: { mimeType: doc.mimeType, fileSize: doc.fileSize, directR2: true },
+      metadata: {
+        fileSize: doc.fileSize,
+        encryptionVersion: doc.encryptionVersion,
+        directR2: true,
+      },
       req,
     });
 
@@ -353,6 +393,14 @@ documentsRouter.post('/upload', upload.array('files', 10), async (req, res, next
     const files = (req.files as Express.Multer.File[] | undefined) ?? [];
     if (files.length === 0) {
       throw new HttpError(400, 'At least one file must be provided');
+    }
+
+    const isClientEncrypted = req.body.clientEncrypted === 'true';
+    if (!isClientEncrypted) {
+      throw new HttpError(
+        400,
+        'Zero-knowledge encryption required: documents must be encrypted in the browser before upload'
+      );
     }
 
     const folderIdRaw = typeof req.body.folderId === 'string' ? req.body.folderId.trim() : '';
@@ -376,9 +424,12 @@ documentsRouter.post('/upload', upload.array('files', 10), async (req, res, next
     } else if (typeof req.body.encryptedMetadata === 'string' && typeof req.body.metadataNonce === 'string') {
       parsedMetaList = [
         metadataItemSchema.parse({
+          docId: req.body.docId,
           title: req.body.title,
           encryptedMetadata: req.body.encryptedMetadata,
           metadataNonce: req.body.metadataNonce,
+          mimeType: req.body.mimeType,
+          encryptionVersion: req.body.encryptionVersion ? Number(req.body.encryptionVersion) : 3,
           searchTokens: req.body.searchTokens ? JSON.parse(req.body.searchTokens) : [],
         }),
       ];
@@ -393,35 +444,47 @@ documentsRouter.post('/upload', upload.array('files', 10), async (req, res, next
     const totalSize = files.reduce((sum, f) => sum + f.size, 0);
     await assertUploadWithinQuotaAndBudget(userId, totalSize);
 
-    // Validate all files before storing any
-    const validated = files.map((file, idx) => ({
-      file,
-      meta: parsedMetaList[idx],
-      checked: validateUploadedFile(file.originalname, file.mimetype, file.buffer),
-    }));
+    // Validate extension allowlist & client ciphertext envelope (block dangerous extensions & plaintext uploads)
+    const validated = files.map((file, idx) => {
+      const meta = parsedMetaList[idx];
+      const ext = path.extname(path.basename(file.originalname)).toLowerCase();
+      const allowedMime = ALLOWED_DIRECT_UPLOAD_EXTS.get(ext);
+      if (!allowedMime) {
+        throw new HttpError(400, `Unsupported or blocked file type: ${ext || 'unknown'}`);
+      }
+      const encVer = meta.encryptionVersion ?? 3;
+      assertValidClientCiphertextBuffer(file.buffer, encVer);
+      return {
+        file,
+        meta,
+        ext,
+        mimeType: meta.mimeType && allowedMime ? meta.mimeType : allowedMime,
+        encryptionVersion: encVer,
+      };
+    });
 
     const storage = getStorageAdapter();
     const createdDocs = [];
 
     for (const item of validated) {
-      const docId = crypto.randomUUID();
-      const storageKey = `users/${userId}/${folderId ?? 'root'}/${docId}${item.checked.extension}`;
-      const aadContext = `${userId}:${docId}`;
-      await storage.putEncryptedObject(storageKey, item.file.buffer, aadContext);
+      const docId = item.meta.docId || crypto.randomUUID();
+      const storageKey = `users/${userId}/${folderId ?? 'root'}/${docId}${item.ext}`;
+      // Store client-encrypted ciphertext directly without server-side key wrapping
+      await storage.putRawObject(storageKey, item.file.buffer);
 
       const doc = await prisma.document.create({
         data: {
           id: docId,
           userId,
           folderId,
-          title: item.meta.title || 'Encrypted Document',
+          title: 'Encrypted Document',
           encryptedMetadata: item.meta.encryptedMetadata,
           metadataNonce: item.meta.metadataNonce,
           storageKey,
-          mimeType: item.checked.detectedMimeType,
+          mimeType: item.mimeType,
           fileSize: item.file.size,
-          fileHash: sha256Hex(item.file.buffer),
-          encryptionVersion: 1,
+          fileHash: item.meta.fileHash || sha256Hex(item.file.buffer),
+          encryptionVersion: item.encryptionVersion,
           searchTokens: item.meta.searchTokens,
         },
       });
@@ -432,7 +495,7 @@ documentsRouter.post('/upload', upload.array('files', 10), async (req, res, next
         action: 'DOCUMENT_UPLOADED',
         resourceType: 'DOCUMENT',
         resourceId: doc.id,
-        metadata: { mimeType: doc.mimeType, fileSize: doc.fileSize },
+        metadata: { fileSize: doc.fileSize, encryptionVersion: doc.encryptionVersion },
         req,
       });
     }
@@ -444,10 +507,76 @@ documentsRouter.post('/upload', upload.array('files', 10), async (req, res, next
 
     res.status(201).json({ documents: createdDocs });
   } catch (err) {
-    if (err instanceof Error && !('statusCode' in err) && err.message.includes('file')) {
-      next(new HttpError(400, err.message));
-      return;
+    next(err);
+  }
+});
+
+// Controlled per-user migration from legacy v1 (server-encrypted) -> v3 (client-encrypted chunked ZK)
+documentsRouter.post('/:id/migrate-zk', upload.single('file'), async (req, res, next) => {
+  try {
+    const userId = req.authUser!.id;
+    const file = req.file;
+    if (!file) {
+      throw new HttpError(400, 'Client-encrypted ciphertext file is required');
     }
+
+    const targetDocId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+    const existing = await prisma.document.findFirst({
+      where: { id: targetDocId, userId, isDeleted: false },
+    });
+    if (!existing) {
+      throw new HttpError(404, 'Document not found');
+    }
+    if (existing.encryptionVersion >= 2) {
+      throw new HttpError(409, 'Document is already zero-knowledge encrypted');
+    }
+
+    const body = z
+      .object({
+        encryptedMetadata: z.string().min(8).max(48000),
+        metadataNonce: z.string().min(8).max(128),
+        fileHash: z.string().length(64),
+        searchTokens: z.string().optional(),
+      })
+      .parse(req.body);
+
+    assertValidClientCiphertextBuffer(file.buffer, 3);
+    const searchTokens = body.searchTokens ? (JSON.parse(body.searchTokens) as string[]) : [];
+
+    const storage = getStorageAdapter();
+    await storage.putRawObject(existing.storageKey, file.buffer);
+
+    const sizeDelta = file.size - existing.fileSize;
+    const updated = await prisma.document.update({
+      where: { id: existing.id },
+      data: {
+        title: 'Encrypted Document',
+        encryptedMetadata: body.encryptedMetadata,
+        metadataNonce: body.metadataNonce,
+        fileHash: body.fileHash,
+        fileSize: file.size,
+        encryptionVersion: 3,
+        searchTokens,
+      },
+    });
+
+    if (sizeDelta !== 0) {
+      await prisma.user.update({
+        where: { id: userId },
+        data: { storageUsedBytes: { increment: sizeDelta } },
+      });
+    }
+
+    await logAuditEvent({
+      userId,
+      action: 'DOCUMENT_MIGRATED_ZK',
+      resourceType: 'DOCUMENT',
+      resourceId: existing.id,
+      req,
+    });
+
+    res.json({ document: updated });
+  } catch (err) {
     next(err);
   }
 });
@@ -488,8 +617,9 @@ documentsRouter.patch('/:id', async (req, res, next) => {
     const userId = req.authUser!.id;
     const data = updateDocSchema.parse(req.body);
 
+    const targetDocId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
     const existing = await prisma.document.findFirst({
-      where: { id: req.params.id, userId, isDeleted: false },
+      where: { id: targetDocId, userId, isDeleted: false },
     });
     if (!existing) {
       throw new HttpError(404, 'Document not found');
@@ -532,11 +662,12 @@ documentsRouter.get('/:id/signed-url', async (req, res, next) => {
       throw new HttpError(404, 'Document not found');
     }
     const storage = getStorageAdapter();
-    if (doc.encryptionVersion === 2 && storage.createPresignedGetUrl) {
+    if (doc.encryptionVersion >= 2 && storage.createPresignedGetUrl) {
       const presignedUrl = await storage.createPresignedGetUrl(doc.storageKey, 120);
       res.json({
         url: presignedUrl,
         clientEncrypted: true,
+        encryptionVersion: doc.encryptionVersion,
         mimeType: doc.mimeType,
         expiresInSeconds: 120,
       });
@@ -546,7 +677,8 @@ documentsRouter.get('/:id/signed-url', async (req, res, next) => {
     const inline = req.query.inline === '1' ? '&inline=1' : '';
     res.json({
       url: `/api/documents/signed-download?token=${encodeURIComponent(token)}${inline}`,
-      clientEncrypted: false,
+      clientEncrypted: doc.encryptionVersion >= 2,
+      encryptionVersion: doc.encryptionVersion,
       mimeType: doc.mimeType,
       expiresInSeconds: 120,
     });
@@ -568,7 +700,7 @@ documentsRouter.get('/:id/download', async (req, res, next) => {
     }
 
     const storage = getStorageAdapter();
-    const isClientEncrypted = doc.encryptionVersion === 2;
+    const isClientEncrypted = doc.encryptionVersion >= 2;
     const fileBuf =
       isClientEncrypted && storage.getRawObject
         ? await storage.getRawObject(doc.storageKey)

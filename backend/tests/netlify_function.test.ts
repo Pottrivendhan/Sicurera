@@ -261,7 +261,7 @@ describe('Netlify Functions /api/* Handler & Direct R2 Upload', () => {
     // Simulate direct browser-to-R2 encrypted PUT
     objects.set(`sicurera-private/${authUpJson.storageKey}`, Buffer.alloc(2048, 0xaa));
 
-    // Confirm upload -> creates document row (encryptionVersion: 2) & updates quota
+    // Confirm upload -> creates document row (encryptionVersion: 3) & updates quota
     const confirmRes = await handler(
       new Request('https://sicurera.netlify.app/api/documents/confirm-upload', {
         method: 'POST',
@@ -275,6 +275,7 @@ describe('Netlify Functions /api/* Handler & Direct R2 Upload', () => {
           encryptedMetadata: 'cipher_direct_r2_meta',
           metadataNonce: 'nonce_direct_r2',
           fileHash: 'a'.repeat(64),
+          encryptionVersion: 3,
           searchTokens: ['tok_cert'],
         }),
       }),
@@ -282,7 +283,7 @@ describe('Netlify Functions /api/* Handler & Direct R2 Upload', () => {
     );
     expect(confirmRes.status).toBe(201);
     const confirmJson = await confirmRes.json();
-    expect(confirmJson.document.encryptionVersion).toBe(2);
+    expect(confirmJson.document.encryptionVersion).toBe(3);
     expect(confirmJson.document.fileSize).toBe(2048);
 
     // Signed URL returns presigned R2 GET URL with clientEncrypted=true

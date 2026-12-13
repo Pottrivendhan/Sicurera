@@ -61,9 +61,10 @@ export function FavoritesPage() {
       for (const d of query.data!.documents) {
         try {
           const meta = await decryptJson<DecryptedDocumentMetadata>(
-            keys!.dek,
+            keys!,
             d.encryptedMetadata,
-            d.metadataNonce
+            d.metadataNonce,
+            'document-meta'
           );
           out.push({
             id: d.id,
@@ -78,7 +79,7 @@ export function FavoritesPage() {
       }
       for (const c of query.data!.credentials) {
         try {
-          const p = await decryptJson<DecryptedCredentialPayload>(keys!.dek, c.encryptedPayload, c.nonce);
+          const p = await decryptJson<DecryptedCredentialPayload>(keys!, c.encryptedPayload, c.nonce, 'credential');
           out.push({
             id: c.id,
             resourceType: 'CREDENTIAL',
@@ -92,7 +93,7 @@ export function FavoritesPage() {
       }
       for (const n of query.data!.notes) {
         try {
-          const p = await decryptJson<DecryptedNotePayload>(keys!.dek, n.encryptedPayload, n.nonce);
+          const p = await decryptJson<DecryptedNotePayload>(keys!, n.encryptedPayload, n.nonce, 'note');
           out.push({
             id: n.id,
             resourceType: 'NOTE',
@@ -107,9 +108,10 @@ export function FavoritesPage() {
       for (const p of query.data!.personalInfo) {
         try {
           const payload = await decryptJson<DecryptedPersonalInfoPayload>(
-            keys!.dek,
+            keys!,
             p.encryptedPayload,
-            p.nonce
+            p.nonce,
+            'personal-info'
           );
           out.push({
             id: p.id,

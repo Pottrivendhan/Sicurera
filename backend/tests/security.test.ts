@@ -1,8 +1,3 @@
-process.env.NODE_ENV = 'test';
-process.env.USE_PGLITE = 'true';
-process.env.PGLITE_MEMORY = 'true';
-process.env.LOCAL_STORAGE_DIR = './data/test-storage';
-
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -11,6 +6,11 @@ import { createApp } from '../src/app.js';
 import { initDatabase, prisma, resetTestDatabase } from '../src/db/prisma.js';
 
 const app = createApp();
+
+function makeMockZkChunkedCiphertext(payloadMarker = 'ENCRYPTED_CIPHER_PAYLOAD'): Buffer {
+  // Simulates client-encrypted VX3\x01 chunked AES-256-GCM envelope
+  return Buffer.concat([Buffer.from([0x56, 0x58, 0x33, 0x01]), Buffer.from(payloadMarker.padEnd(40, '_'))]);
+}
 
 async function createAuthedAgent(user: {
   fullName: string;
@@ -32,7 +32,6 @@ async function createAuthedAgent(user: {
     });
   expect(regRes.status).toBe(201);
 
-  // Grab updated CSRF cookie issued on register
   const csrfCookie = regRes.headers['set-cookie']
     ?.find((c: string) => c.startsWith('vaultx_csrf='))
     ?.split(';')[0]
@@ -41,7 +40,7 @@ async function createAuthedAgent(user: {
   return { agent, csrf: csrfCookie || csrfToken, userId: regRes.body.user.id as string, regRes };
 }
 
-describe('VaultX Security, Isolation, Storage & Auth Integration', () => {
+describe('SICURERA Zero-Knowledge Security, Isolation & Auth Integration', () => {
   beforeAll(async () => {
     await initDatabase();
     await resetTestDatabase();
@@ -59,17 +58,17 @@ describe('VaultX Security, Isolation, Storage & Auth Integration', () => {
     expect(res.status).toBe(403);
   });
 
-  it('registers user with Argon2id hash, verifies email, and isolates multi-user data', async () => {
+  it('enforces zero-knowledge ciphertext storage, rejects plaintext records/files, and isolates multi-user data', async () => {
     const userA = await createAuthedAgent({
       fullName: 'Alice Vault',
-      email: 'alice@vaultx.test',
+      email: 'alice@sicurera.test',
       username: 'alice_vault',
       password: 'StrongPassword123!',
     });
 
     const userB = await createAuthedAgent({
       fullName: 'Bob Intruder',
-      email: 'bob@vaultx.test',
+      email: 'bob@sicurera.test',
       username: 'bob_intruder',
       password: 'StrongPassword456!',
     });
@@ -78,6 +77,27 @@ describe('VaultX Security, Isolation, Storage & Auth Integration', () => {
     const dbAlice = await prisma.user.findUniqueOrThrow({ where: { id: userA.userId } });
     expect(dbAlice.passwordHash.startsWith('$argon2id$')).toBe(true);
     expect(dbAlice.passwordHash).not.toContain('StrongPassword123!');
+
+    // Reject plaintext credential payload
+    const plaintextCredAttempt = await userA.agent
+      .post('/api/credentials')
+      .set('X-CSRF-Token', userA.csrf)
+      .send({
+        encryptedPayload: JSON.stringify({ websiteName: 'Bank', password: 'MyPlainPassword' }),
+        nonce: 'nonce_12345678',
+      });
+    expect(plaintextCredAttempt.status).toBe(400);
+
+    // Reject unencrypted document upload
+    const plaintextPdf = Buffer.from('%PDF-1.4\nPLAINTEXT_SECRET\n%%EOF');
+    const unencryptedUploadAttempt = await userA.agent
+      .post('/api/documents/upload')
+      .set('X-CSRF-Token', userA.csrf)
+      .field('encryptedMetadata', 'cipher_doc_metadata_123456')
+      .field('metadataNonce', 'nonce_doc_123456')
+      .attach('files', plaintextPdf, { filename: 'secret.pdf', contentType: 'application/pdf' });
+    expect(unencryptedUploadAttempt.status).toBe(400);
+    expect(unencryptedUploadAttempt.body.error).toMatch(/Zero-knowledge encryption required/i);
 
     // Verify email token flow
     const verifyToken = userA.regRes.body.devVerificationToken;
@@ -89,7 +109,7 @@ describe('VaultX Security, Isolation, Storage & Auth Integration', () => {
     expect(verifyRes.status).toBe(200);
     expect(verifyRes.body.verified).toBe(true);
 
-    // User A creates folder, credential, note, personal info, and uploads a valid PDF
+    // User A creates folder, valid envelope credential, note, and client-encrypted v3 PDF
     const folderRes = await userA.agent
       .post('/api/folders')
       .set('X-CSRF-Token', userA.csrf)
@@ -97,16 +117,25 @@ describe('VaultX Security, Isolation, Storage & Auth Integration', () => {
     expect(folderRes.status).toBe(201);
     const folderId = folderRes.body.folder.id as string;
 
+    const credEnvelope = JSON.stringify({
+      algorithm: 'AES-256-GCM',
+      version: 2,
+      keyVersion: 1,
+      aad: 'sicurera:credential:v2:k1',
+      nonce: 'nonce_12345678',
+      ciphertext: 'base64ciphertext_only_no_secrets',
+    });
     const credRes = await userA.agent
       .post('/api/credentials')
       .set('X-CSRF-Token', userA.csrf)
       .send({
-        encryptedPayload: 'cipher_cred_payload_base64',
+        encryptedPayload: credEnvelope,
         nonce: 'nonce_12345678',
         searchTokens: ['tok_github_alice'],
       });
     expect(credRes.status).toBe(201);
     const credId = credRes.body.credential.id as string;
+    expect(credRes.body.credential.encryptionVersion).toBe(2);
 
     const noteRes = await userA.agent
       .post('/api/notes')
@@ -119,31 +148,35 @@ describe('VaultX Security, Isolation, Storage & Auth Integration', () => {
       });
     expect(noteRes.status).toBe(201);
 
-    const pdfBuffer = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF');
+    const zkCipherPdf = makeMockZkChunkedCiphertext('DEGREE_CERT_CIPHERTEXT_BLOB');
     const uploadRes = await userA.agent
       .post('/api/documents/upload')
       .set('X-CSRF-Token', userA.csrf)
+      .field('clientEncrypted', 'true')
       .field('folderId', folderId)
-      .field('title', 'Encrypted Document')
+      .field('encryptionVersion', '3')
       .field('encryptedMetadata', 'cipher_doc_metadata_123456')
       .field('metadataNonce', 'nonce_doc_123456')
       .field('searchTokens', JSON.stringify(['tok_degree_pdf']))
-      .attach('files', pdfBuffer, { filename: 'degree.pdf', contentType: 'application/pdf' });
+      .attach('files', zkCipherPdf, { filename: 'degree.pdf', contentType: 'application/octet-stream' });
     expect(uploadRes.status).toBe(201);
     const docId = uploadRes.body.documents[0].id as string;
+    expect(uploadRes.body.documents[0].encryptionVersion).toBe(3);
 
-    // User A can download their own decrypted PDF
+    // User A retrieves client-encrypted ciphertext intact with X-Vault-Client-Encrypted: 1
     const dlRes = await userA.agent.get(`/api/documents/${docId}/download`);
     expect(dlRes.status).toBe(200);
-    expect(Buffer.from(dlRes.body).toString('utf8')).toContain('%PDF-1.4');
+    expect(dlRes.headers['x-vault-client-encrypted']).toBe('1');
+    expect(Buffer.from(dlRes.body)).toEqual(zkCipherPdf);
 
     // User A can generate and use a short-lived signed URL
     const signedMeta = await userA.agent.get(`/api/documents/${docId}/signed-url`);
     expect(signedMeta.status).toBe(200);
+    expect(signedMeta.body.clientEncrypted).toBe(true);
     const signedDownload = await request(app).get(signedMeta.body.url);
     expect(signedDownload.status).toBe(200);
 
-    // User B CANNOT access, update, delete, favorite, or download ANY of User A's resources
+    // User B CANNOT access, update, delete, favorite, migrate, or download ANY of User A's resources
     expect((await userB.agent.get(`/api/folders/${folderId}`)).status).toBe(404);
     expect((await userB.agent.get(`/api/credentials/${credId}`)).status).toBe(404);
     expect((await userB.agent.get(`/api/documents/${docId}`)).status).toBe(404);
@@ -202,32 +235,40 @@ describe('VaultX Security, Isolation, Storage & Auth Integration', () => {
     expect(permDelRes.status).toBe(200);
   });
 
-  it('blocks executable/disguised malicious file uploads and locks account on repeated failed logins', async () => {
+  it('blocks dangerous extensions disguised as client ciphertext and locks account on repeated failed logins', async () => {
     const user = await createAuthedAgent({
       fullName: 'Security Tester',
-      email: 'sec@vaultx.test',
+      email: 'sec@sicurera.test',
       username: 'sec_tester',
       password: 'ValidPassword99!',
     });
 
-    // Disguised Windows PE executable (.exe renamed to .pdf)
-    const fakePdfExe = Buffer.from('MZ\x90\x00This is an executable disguised as pdf');
+    // Blocked .exe extension
     const badUpload1 = await user.agent
       .post('/api/documents/upload')
       .set('X-CSRF-Token', user.csrf)
+      .field('clientEncrypted', 'true')
+      .field('encryptionVersion', '3')
       .field('encryptedMetadata', 'cipher_bad_123456')
       .field('metadataNonce', 'nonce_bad_123456')
-      .attach('files', fakePdfExe, { filename: 'payload.pdf', contentType: 'application/pdf' });
+      .attach('files', makeMockZkChunkedCiphertext(), {
+        filename: 'payload.exe',
+        contentType: 'application/octet-stream',
+      });
     expect(badUpload1.status).toBe(400);
 
     // Blocked .html extension
-    const htmlBuf = Buffer.from('<html><script>alert(1)</script></html>');
     const badUpload2 = await user.agent
       .post('/api/documents/upload')
       .set('X-CSRF-Token', user.csrf)
+      .field('clientEncrypted', 'true')
+      .field('encryptionVersion', '3')
       .field('encryptedMetadata', 'cipher_bad_123456')
       .field('metadataNonce', 'nonce_bad_123456')
-      .attach('files', htmlBuf, { filename: 'evil.html', contentType: 'text/html' });
+      .attach('files', makeMockZkChunkedCiphertext(), {
+        filename: 'evil.html',
+        contentType: 'application/octet-stream',
+      });
     expect(badUpload2.status).toBe(400);
 
     // Progressive lockout after 5 failed login attempts

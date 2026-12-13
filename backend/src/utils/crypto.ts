@@ -28,11 +28,15 @@ export function sha256Hex(value: string | Buffer): string {
 }
 
 /**
- * Server-side AES-256-GCM envelope encryption for stored document blobs at rest.
+ * @deprecated LEGACY v1 ONLY — isolated for reading/migrating pre-existing v1 documents.
+ * New zero-knowledge uploads must be encrypted client-side before leaving the browser.
  * Format: [1 byte version=1][12 bytes IV][16 bytes authTag][ciphertext]
  */
 function getFileMasterKey(): Buffer {
   const hex = env.fileEncryptionKeyHex;
+  if (!hex) {
+    throw new Error('FILE_ENCRYPTION_KEY is required only to decrypt legacy v1 documents');
+  }
   if (/^[0-9a-fA-F]{64}$/.test(hex)) {
     return Buffer.from(hex, 'hex');
   }
@@ -158,4 +162,53 @@ export function verifySignedUploadToken(token: string): SignedUploadClaims | nul
   } catch {
     return null;
   }
+}
+
+const PLAINTEXT_LEAK_KEYS = [
+  '"password"',
+  '"websiteName"',
+  '"websiteUrl"',
+  '"username"',
+  '"content"',
+  '"fields"',
+  '"originalFilename"',
+];
+
+/**
+ * Ensures record payloads submitted to the API are encrypted ciphertext or a valid
+ * AES-256-GCM ciphertext envelope, never plaintext JSON records.
+ */
+export function assertZeroKnowledgeCipherPayload(payload: string): { encryptionVersion: number } {
+  if (!payload || payload.length < 12) {
+    throw new Error('Encrypted payload is too short');
+  }
+  if (payload.trim().startsWith('{')) {
+    for (const badKey of PLAINTEXT_LEAK_KEYS) {
+      if (payload.includes(badKey)) {
+        throw new Error('Plaintext sensitive records are rejected; client-side encryption is required');
+      }
+    }
+    try {
+      const parsed = JSON.parse(payload) as {
+        algorithm?: string;
+        version?: number;
+        nonce?: string;
+        ciphertext?: string;
+        aad?: string;
+      };
+      if (
+        parsed.algorithm !== 'AES-256-GCM' ||
+        typeof parsed.version !== 'number' ||
+        !parsed.nonce ||
+        !parsed.ciphertext ||
+        !parsed.aad
+      ) {
+        throw new Error('Invalid encrypted ciphertext envelope');
+      }
+      return { encryptionVersion: parsed.version };
+    } catch (err) {
+      throw err instanceof Error ? err : new Error('Invalid encrypted payload format');
+    }
+  }
+  return { encryptionVersion: 1 };
 }

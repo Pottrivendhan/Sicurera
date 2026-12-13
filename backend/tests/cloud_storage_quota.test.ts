@@ -166,25 +166,31 @@ describe('Cloudflare R2 Storage, Quota & Billing Protection', () => {
     const folderId = folderRes.body.folder.id as string;
 
     const secretMarker = 'CONFIDENTIAL_DEGREE_CERT_2026';
-    const pdfPayloadA = Buffer.from(`%PDF-1.4\n${secretMarker}\n`.padEnd(800, 'X'));
+    const zkCipherA = Buffer.concat([
+      Buffer.from([0x56, 0x58, 0x33, 0x01]),
+      Buffer.from('CLIENT_ENCRYPTED_AES_256_GCM_CIPHER_A'.padEnd(796, 'C')),
+    ]);
 
     const uploadA = await userA.agent
       .post('/api/documents/upload')
       .set('X-CSRF-Token', userA.csrf)
+      .field('clientEncrypted', 'true')
+      .field('encryptionVersion', '3')
       .field('folderId', folderId)
       .field('encryptedMetadata', 'cipher_meta_a_123456')
       .field('metadataNonce', 'nonce_meta_a_123456')
-      .attach('files', pdfPayloadA, { filename: 'degree.pdf', contentType: 'application/pdf' });
+      .attach('files', zkCipherA, { filename: 'degree.pdf', contentType: 'application/octet-stream' });
 
     expect(uploadA.status).toBe(201);
     const docA = uploadA.body.documents[0];
     expect(docA.storageKey).toMatch(new RegExp(`^users/${userA.userId}/${folderId}/.*\\.pdf$`));
+    expect(docA.encryptionVersion).toBe(3);
 
-    // Verify stored R2 object is encrypted ciphertext (plaintext marker must NOT appear in R2)
+    // Verify stored R2 object is zero-knowledge client ciphertext (no plaintext marker in R2)
     const r2Object = objects.get(`vaultx-private/${docA.storageKey}`);
     expect(r2Object).toBeDefined();
     expect(r2Object!.contentType).toBe('application/octet-stream');
-    expect(r2Object!.metadata?.vaultx_encrypted).toBe('aes-256-gcm-v1');
+    expect(r2Object!.metadata?.vaultx_encrypted).toBe('client-aes-256-gcm-zk');
     expect(r2Object!.body.toString('utf8')).not.toContain(secretMarker);
 
     // Verify overview reports R2 provider and global budget accurately
@@ -197,13 +203,18 @@ describe('Cloudflare R2 Storage, Quota & Billing Protection', () => {
     expect(overviewA.body.storage.billingProtectionActive).toBe(true);
 
     // User B tries to upload 600 bytes (fits User B's 1000-byte personal quota, but exceeds 400-byte global free budget!)
-    const pdfPayloadB = Buffer.from('%PDF-1.4\nUSER_B_DOC\n'.padEnd(600, 'Y'));
+    const zkCipherB = Buffer.concat([
+      Buffer.from([0x56, 0x58, 0x33, 0x01]),
+      Buffer.from('CLIENT_ENCRYPTED_AES_256_GCM_CIPHER_B'.padEnd(596, 'D')),
+    ]);
     const blockedUploadB = await userB.agent
       .post('/api/documents/upload')
       .set('X-CSRF-Token', userB.csrf)
+      .field('clientEncrypted', 'true')
+      .field('encryptionVersion', '3')
       .field('encryptedMetadata', 'cipher_meta_b_123456')
       .field('metadataNonce', 'nonce_meta_b_123456')
-      .attach('files', pdfPayloadB, { filename: 'passport.pdf', contentType: 'application/pdf' });
+      .attach('files', zkCipherB, { filename: 'passport.pdf', contentType: 'application/octet-stream' });
 
     expect(blockedUploadB.status).toBe(413);
     expect(blockedUploadB.body.error).toMatch(/Global free-tier storage budget exceeded/i);
@@ -213,10 +224,11 @@ describe('Cloudflare R2 Storage, Quota & Billing Protection', () => {
     const forbiddenDownload = await userB.agent.get(`/api/documents/${docA.id}/download`);
     expect(forbiddenDownload.status).toBe(404);
 
-    // User A can download and decrypt their R2 file
+    // User A downloads their raw zero-knowledge ciphertext intact for local decryption
     const downloadA = await userA.agent.get(`/api/documents/${docA.id}/download`);
     expect(downloadA.status).toBe(200);
-    expect(Buffer.from(downloadA.body).toString('utf8')).toContain(secretMarker);
+    expect(downloadA.headers['x-vault-client-encrypted']).toBe('1');
+    expect(Buffer.from(downloadA.body)).toEqual(zkCipherA);
 
     // User A permanently deletes their file -> frees R2 object & global budget
     const delA = await userA.agent
@@ -229,9 +241,11 @@ describe('Cloudflare R2 Storage, Quota & Billing Protection', () => {
     const successUploadB = await userB.agent
       .post('/api/documents/upload')
       .set('X-CSRF-Token', userB.csrf)
+      .field('clientEncrypted', 'true')
+      .field('encryptionVersion', '3')
       .field('encryptedMetadata', 'cipher_meta_b_123456')
       .field('metadataNonce', 'nonce_meta_b_123456')
-      .attach('files', pdfPayloadB, { filename: 'passport.pdf', contentType: 'application/pdf' });
+      .attach('files', zkCipherB, { filename: 'passport.pdf', contentType: 'application/octet-stream' });
 
     expect(successUploadB.status).toBe(201);
     expect(objects.size).toBe(1);

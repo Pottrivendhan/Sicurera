@@ -4,12 +4,13 @@ import { prisma } from '../db/prisma.js';
 import { requireAuth } from '../middleware/auth.js';
 import { HttpError } from '../middleware/errorHandler.js';
 import { logAuditEvent } from '../services/audit.js';
+import { assertZeroKnowledgeCipherPayload } from '../utils/crypto.js';
 
 export const notesRouter = Router();
 notesRouter.use(requireAuth);
 
 const createNoteSchema = z.object({
-  encryptedPayload: z.string().min(12).max(100000),
+  encryptedPayload: z.string().min(12).max(120000),
   nonce: z.string().min(8).max(128),
   isPinned: z.boolean().optional().default(false),
   searchTokens: z.array(z.string().max(128)).max(120).optional().default([]),
@@ -52,6 +53,12 @@ notesRouter.post('/', async (req, res, next) => {
   try {
     const userId = req.authUser!.id;
     const data = createNoteSchema.parse(req.body);
+    let encryptionVersion = 1;
+    try {
+      encryptionVersion = assertZeroKnowledgeCipherPayload(data.encryptedPayload).encryptionVersion;
+    } catch (err) {
+      throw new HttpError(400, err instanceof Error ? err.message : 'Invalid encrypted payload');
+    }
 
     const note = await prisma.secureNote.create({
       data: {
@@ -59,7 +66,7 @@ notesRouter.post('/', async (req, res, next) => {
         encryptedPayload: data.encryptedPayload,
         nonce: data.nonce,
         isPinned: data.isPinned,
-        encryptionVersion: 1,
+        encryptionVersion,
         searchTokens: data.searchTokens,
       },
     });

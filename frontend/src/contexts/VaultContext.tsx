@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { apiRequest } from '../lib/api';
 import {
   createVaultKeyBundle,
@@ -7,7 +8,7 @@ import {
   unlockWithRecoveryKey,
   type UnlockedVaultKeys,
   type VaultKeyStatus,
-} from '../lib/crypto';
+} from '../security';
 import { useAuth } from './AuthContext';
 
 interface VaultContextValue {
@@ -27,6 +28,7 @@ const VaultContext = createContext<VaultContextValue | null>(null);
 
 export function VaultProvider({ children }: { children: React.ReactNode }) {
   const { user, setAuthState, notify } = useAuth();
+  const queryClient = useQueryClient();
   const [vaultStatus, setVaultStatus] = useState<VaultKeyStatus | null>(null);
   const [keys, setKeys] = useState<UnlockedVaultKeys | null>(null);
   const [statusLoading, setStatusLoading] = useState(false);
@@ -34,7 +36,9 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
 
   const lockVault = useCallback(() => {
     setKeys(null);
-  }, []);
+    // Clear cached decrypted/encrypted server queries from memory on lock
+    queryClient.clear();
+  }, [queryClient]);
 
   const refreshVaultStatus = useCallback(async () => {
     if (!user) {
@@ -58,10 +62,11 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     if (!user) {
       setVaultStatus(null);
       setKeys(null);
+      queryClient.clear();
       return;
     }
     void refreshVaultStatus();
-  }, [user, refreshVaultStatus]);
+  }, [user, refreshVaultStatus, queryClient]);
 
   // Auto-lock timer on user inactivity
   useEffect(() => {
@@ -94,7 +99,14 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
         method: 'POST',
         body: JSON.stringify(bundle.serverPayload),
       });
-      setKeys({ dek: bundle.dek, searchKey: bundle.searchKey });
+      setKeys({
+        vek: bundle.vek,
+        recordsKey: bundle.recordsKey,
+        filesKey: bundle.filesKey,
+        searchKey: bundle.searchKey,
+        keyVersion: bundle.keyVersion,
+        dek: bundle.dek,
+      });
       await refreshVaultStatus();
       if (user) {
         setAuthState(user, true);
@@ -133,7 +145,12 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
   const rotateMasterPassword = useCallback(
     async (newMasterPassword: string) => {
       if (!keys) throw new Error('Unlock your vault before changing the master password');
-      const { recoveryKey, serverPayload } = await rewrapVaultKey(keys.dek, newMasterPassword);
+      const nextVersion = (vaultStatus?.encryptionVersion ?? keys.keyVersion ?? 1) + 1;
+      const { recoveryKey, serverPayload } = await rewrapVaultKey(
+        keys.vek,
+        newMasterPassword,
+        nextVersion
+      );
       await apiRequest('/vault/change-master-key', {
         method: 'POST',
         body: JSON.stringify(serverPayload),
@@ -141,7 +158,7 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
       await refreshVaultStatus();
       return recoveryKey;
     },
-    [keys, refreshVaultStatus]
+    [keys, vaultStatus, refreshVaultStatus]
   );
 
   return (

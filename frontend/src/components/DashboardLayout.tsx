@@ -111,9 +111,10 @@ export function DashboardLayout() {
         for (const d of res.documents) {
           try {
             const meta = await decryptJson<DecryptedDocumentMetadata>(
-              keys.dek,
+              keys,
               d.encryptedMetadata,
-              d.metadataNonce
+              d.metadataNonce,
+              'document-meta'
             );
             items.push({
               id: d.id,
@@ -129,9 +130,10 @@ export function DashboardLayout() {
         for (const c of res.credentials) {
           try {
             const payload = await decryptJson<DecryptedCredentialPayload>(
-              keys.dek,
+              keys,
               c.encryptedPayload,
-              c.nonce
+              c.nonce,
+              'credential'
             );
             items.push({
               id: c.id,
@@ -146,7 +148,7 @@ export function DashboardLayout() {
         }
         for (const n of res.notes) {
           try {
-            const payload = await decryptJson<DecryptedNotePayload>(keys.dek, n.encryptedPayload, n.nonce);
+            const payload = await decryptJson<DecryptedNotePayload>(keys, n.encryptedPayload, n.nonce, 'note');
             items.push({
               id: n.id,
               type: 'note',
@@ -161,9 +163,10 @@ export function DashboardLayout() {
         for (const p of res.personalInfo) {
           try {
             const payload = await decryptJson<DecryptedPersonalInfoPayload>(
-              keys.dek,
+              keys,
               p.encryptedPayload,
-              p.nonce
+              p.nonce,
+              'personal-info'
             );
             items.push({
               id: p.id,

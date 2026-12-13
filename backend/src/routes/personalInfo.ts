@@ -4,11 +4,13 @@ import { prisma } from '../db/prisma.js';
 import { requireAuth } from '../middleware/auth.js';
 import { HttpError } from '../middleware/errorHandler.js';
 import { logAuditEvent } from '../services/audit.js';
+import { assertZeroKnowledgeCipherPayload } from '../utils/crypto.js';
 
 export const personalInfoRouter = Router();
 personalInfoRouter.use(requireAuth);
 
 const VALID_CATEGORIES = [
+  'Encrypted',
   'Personal Details',
   'Address Information',
   'Educational Details',
@@ -20,7 +22,7 @@ const VALID_CATEGORIES = [
 
 const createSchema = z.object({
   category: z.enum(VALID_CATEGORIES),
-  encryptedPayload: z.string().min(12).max(64000),
+  encryptedPayload: z.string().min(12).max(80000),
   nonce: z.string().min(8).max(128),
   searchTokens: z.array(z.string().max(128)).max(120).optional().default([]),
 });
@@ -68,6 +70,12 @@ personalInfoRouter.post('/', async (req, res, next) => {
   try {
     const userId = req.authUser!.id;
     const data = createSchema.parse(req.body);
+    let encryptionVersion = 1;
+    try {
+      encryptionVersion = assertZeroKnowledgeCipherPayload(data.encryptedPayload).encryptionVersion;
+    } catch (err) {
+      throw new HttpError(400, err instanceof Error ? err.message : 'Invalid encrypted payload');
+    }
 
     const record = await prisma.personalInformation.create({
       data: {
@@ -75,7 +83,7 @@ personalInfoRouter.post('/', async (req, res, next) => {
         category: data.category,
         encryptedPayload: data.encryptedPayload,
         nonce: data.nonce,
-        encryptionVersion: 1,
+        encryptionVersion,
         searchTokens: data.searchTokens,
       },
     });

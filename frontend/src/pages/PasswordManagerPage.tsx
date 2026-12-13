@@ -102,9 +102,10 @@ export function PasswordManagerPage() {
       for (const raw of query.data!.credentials) {
         try {
           const data = await decryptJson<DecryptedCredentialPayload>(
-            keys!.dek,
+            keys!,
             raw.encryptedPayload,
-            raw.nonce
+            raw.nonce,
+            'credential'
           );
           out.push({ raw, data });
         } catch {
@@ -213,7 +214,7 @@ export function PasswordManagerPage() {
         category,
         notes: notes.trim(),
       };
-      const encrypted = await encryptJson(keys.dek, payload);
+      const encrypted = await encryptJson(keys, payload, 'credential', editingId || undefined);
       const searchTokens = await buildBlindSearchTokens(keys.searchKey, [
         payload.websiteName,
         payload.websiteUrl,

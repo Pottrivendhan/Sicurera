@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import dotenv from 'dotenv';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -72,6 +73,10 @@ const configuredOrigins = (process.env.CORS_ORIGIN || '')
   .map((s) => s.trim())
   .filter(Boolean);
 
+function deriveSubSecret(master: string, label: string): string {
+  return crypto.createHmac('sha256', master).update(label).digest('hex');
+}
+
 const sessionSecret = requireSecret(
   'SESSION_SECRET',
   'vaultx_dev_session_secret_do_not_use_in_production_64chars_minimum_01'
@@ -93,19 +98,12 @@ export const env = {
     serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY || '',
   },
   sessionSecret,
-  csrfSecret: process.env.CSRF_SECRET || sessionSecret,
-  fileEncryptionKeyHex: requireSecret(
-    'FILE_ENCRYPTION_KEY',
-    '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
-  ),
-  signedUrlSecret: requireSecret(
-    'SIGNED_URL_SECRET',
-    'vaultx_dev_signed_url_secret_do_not_use_in_production_64chars_min_02'
-  ),
-  blindIndexPepper: requireSecret(
-    'BLIND_INDEX_PEPPER',
-    'vaultx_dev_blind_index_pepper_do_not_use_in_production_64chars_min_03'
-  ),
+  csrfSecret: process.env.CSRF_SECRET || deriveSubSecret(sessionSecret, 'sicurera-csrf'),
+  fileEncryptionKeyHex:
+    process.env.FILE_ENCRYPTION_KEY ||
+    (isProd ? '' : '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'),
+  signedUrlSecret: process.env.SIGNED_URL_SECRET || deriveSubSecret(sessionSecret, 'sicurera-signed-url'),
+  blindIndexPepper: process.env.BLIND_INDEX_PEPPER || deriveSubSecret(sessionSecret, 'sicurera-blind-index'),
   storageDriver: resolveStorageDriver(),
   localStorageDir: path.resolve(process.cwd(), process.env.LOCAL_STORAGE_DIR || './data/storage'),
   r2: {

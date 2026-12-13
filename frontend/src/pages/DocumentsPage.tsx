@@ -24,11 +24,10 @@ import { useAuth } from '../contexts/AuthContext';
 import { useVault } from '../contexts/VaultContext';
 import {
   buildBlindSearchTokens,
-  decryptFileBytes,
+  decryptFilePayload,
   decryptJson,
-  encryptFileBytes,
+  encryptFileChunked,
   encryptJson,
-  sha256HexBuffer,
 } from '../lib/crypto';
 import { formatBytes } from '../lib/passwordUtils';
 import type { ApiDocument, ApiFolder, DecryptedDocumentMetadata } from '../types/vault';
@@ -190,9 +189,10 @@ export function DocumentsPage() {
       for (const doc of rawDocuments) {
         try {
           const meta = await decryptJson<DecryptedDocumentMetadata>(
-            keys!.dek,
+            keys!,
             doc.encryptedMetadata,
-            doc.metadataNonce
+            doc.metadataNonce,
+            'document-meta'
           );
           out.push({ raw: doc, meta });
         } catch {
@@ -333,6 +333,7 @@ export function DocumentsPage() {
       const prepared = [];
       for (let i = 0; i < uploadFiles.length; i++) {
         const file = uploadFiles[i];
+        const docId = crypto.randomUUID();
         const docTitle =
           uploadFiles.length === 1 && uploadTitle.trim()
             ? uploadTitle.trim()
@@ -347,7 +348,7 @@ export function DocumentsPage() {
           expiryDate: uploadExpiry || undefined,
         };
 
-        const encrypted = await encryptJson(keys.dek, metadata);
+        const encryptedMeta = await encryptJson(keys, metadata, 'document-meta', docId);
         const tokens = await buildBlindSearchTokens(keys.searchKey, [
           docTitle,
           uploadDesc,
@@ -357,23 +358,29 @@ export function DocumentsPage() {
         ]);
 
         prepared.push({
+          docId,
           file,
+          metadata,
           metaItem: {
+            docId,
             title: 'Encrypted Document',
-            encryptedMetadata: encrypted.cipherText,
-            metadataNonce: encrypted.nonce,
+            encryptedMetadata: encryptedMeta.cipherText,
+            metadataNonce: encryptedMeta.nonce,
+            mimeType: file.type || 'application/octet-stream',
+            encryptionVersion: 3 as const,
             searchTokens: tokens,
           },
         });
       }
 
-      // Attempt direct-to-R2 presigned encrypted upload first (bypasses Netlify 6 MB limit)
+      // Attempt direct-to-R2 presigned chunked zero-knowledge upload first
       let uploadedViaDirectR2 = false;
       try {
         const firstAuth = await apiRequest<{
           directUploadSupported: boolean;
           uploadUrl?: string;
           uploadToken?: string;
+          docId?: string;
         }>('/documents/upload-url', {
           method: 'POST',
           body: JSON.stringify({
@@ -394,6 +401,7 @@ export function DocumentsPage() {
                     directUploadSupported: boolean;
                     uploadUrl?: string;
                     uploadToken?: string;
+                    docId?: string;
                   }>('/documents/upload-url', {
                     method: 'POST',
                     body: JSON.stringify({
@@ -404,20 +412,21 @@ export function DocumentsPage() {
                     }),
                   });
 
-            if (!auth.uploadUrl || !auth.uploadToken) {
+            if (!auth.uploadUrl || !auth.uploadToken || !auth.docId) {
               throw new Error('Missing R2 upload authorization');
             }
 
-            const rawBuffer = await item.file.arrayBuffer();
-            const fileHash = await sha256HexBuffer(rawBuffer);
-            const encryptedBytes = await encryptFileBytes(keys.dek, rawBuffer);
-            const cipherCopy = new Uint8Array(encryptedBytes.byteLength);
-            cipherCopy.set(encryptedBytes);
+            // Re-encrypt metadata bound to server-issued docId & chunk-encrypt file locally
+            const boundMeta = await encryptJson(keys, item.metadata, 'document-meta', auth.docId);
+            const chunked = await encryptFileChunked(keys.filesKey, item.file, {
+              docId: auth.docId,
+              mimeType: item.file.type || 'application/octet-stream',
+            });
 
             const putRes = await fetch(auth.uploadUrl, {
               method: 'PUT',
               headers: { 'Content-Type': 'application/octet-stream' },
-              body: cipherCopy.buffer,
+              body: chunked.encryptedBlob,
             });
             if (!putRes.ok) {
               throw new Error(`Direct R2 upload failed (${putRes.status})`);
@@ -427,9 +436,10 @@ export function DocumentsPage() {
               method: 'POST',
               body: JSON.stringify({
                 uploadToken: auth.uploadToken,
-                encryptedMetadata: item.metaItem.encryptedMetadata,
-                metadataNonce: item.metaItem.metadataNonce,
-                fileHash,
+                encryptedMetadata: boundMeta.cipherText,
+                metadataNonce: boundMeta.nonce,
+                fileHash: chunked.ciphertextSha256,
+                encryptionVersion: 3,
                 searchTokens: item.metaItem.searchTokens,
               }),
             });
@@ -437,21 +447,32 @@ export function DocumentsPage() {
           uploadedViaDirectR2 = true;
         }
       } catch (directErr) {
-        // If R2 is not configured (local dev) or direct PUT is blocked, fallback to standard endpoint for small files
         if (directErr instanceof Error && directErr.message.includes('quota')) {
           throw directErr;
         }
       }
 
       if (!uploadedViaDirectR2) {
+        // Mandatory client-side chunked encryption even when routing to local storage adapter
         const formData = new FormData();
+        formData.append('clientEncrypted', 'true');
         if (uploadFolderId) {
           formData.append('folderId', uploadFolderId);
         }
+        const localMetaItems = [];
         for (const item of prepared) {
-          formData.append('files', item.file);
+          const chunked = await encryptFileChunked(keys.filesKey, item.file, {
+            docId: item.docId,
+            mimeType: item.file.type || 'application/octet-stream',
+          });
+          formData.append('files', chunked.encryptedBlob, item.file.name);
+          localMetaItems.push({
+            ...item.metaItem,
+            fileHash: chunked.ciphertextSha256,
+            encryptionVersion: 3,
+          });
         }
-        formData.append('metadataItems', JSON.stringify(prepared.map((p) => p.metaItem)));
+        formData.append('metadataItems', JSON.stringify(localMetaItems));
         await apiRequest('/documents/upload', {
           method: 'POST',
           body: formData,
@@ -465,7 +486,7 @@ export function DocumentsPage() {
       setUploadExpiry('');
       setUploadTags('');
       refreshAll();
-      notify(`Uploaded ${prepared.length} encrypted document(s).`, 'success');
+      notify(`Uploaded ${prepared.length} client-encrypted zero-knowledge document(s).`, 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Upload failed', 'error');
     } finally {
@@ -474,7 +495,7 @@ export function DocumentsPage() {
   }
 
   async function fetchDecryptedDocumentBlob(doc: DecryptedDocView, inline: boolean): Promise<Blob> {
-    if (doc.raw.encryptionVersion === 2 && keys) {
+    if (doc.raw.encryptionVersion >= 2 && keys) {
       const signed = await apiRequest<{ url: string; clientEncrypted?: boolean; mimeType?: string }>(
         `/documents/${doc.raw.id}/signed-url${inline ? '?inline=1' : ''}`
       );
@@ -483,10 +504,45 @@ export function DocumentsPage() {
       });
       if (!res.ok) throw new Error('Failed to fetch encrypted document');
       const encryptedBuf = await res.arrayBuffer();
-      const plainBuf = await decryptFileBytes(keys.dek, encryptedBuf);
-      return new Blob([plainBuf], { type: doc.raw.mimeType });
+      const { plainBuffer } = await decryptFilePayload(keys, encryptedBuf, doc.raw.id);
+      return new Blob([plainBuffer], { type: doc.raw.mimeType });
     }
     return apiFetchBlob(`/documents/${doc.raw.id}/download${inline ? '?inline=1' : ''}`);
+  }
+
+  async function handleMigrateLegacyDoc(doc: DecryptedDocView) {
+    if (!keys) return;
+    try {
+      const legacyBlob = await apiFetchBlob(`/documents/${doc.raw.id}/download`);
+      const chunked = await encryptFileChunked(keys.filesKey, legacyBlob, {
+        docId: doc.raw.id,
+        mimeType: doc.raw.mimeType,
+      });
+      const encryptedMeta = await encryptJson(keys, doc.meta, 'document-meta', doc.raw.id);
+      const tokens = await buildBlindSearchTokens(keys.searchKey, [
+        doc.meta.title,
+        doc.meta.description,
+        doc.meta.category,
+        doc.meta.originalFilename,
+        ...doc.meta.tags,
+      ]);
+
+      const fd = new FormData();
+      fd.append('file', chunked.encryptedBlob, doc.meta.originalFilename || 'migrated.bin');
+      fd.append('encryptedMetadata', encryptedMeta.cipherText);
+      fd.append('metadataNonce', encryptedMeta.nonce);
+      fd.append('fileHash', chunked.ciphertextSha256);
+      fd.append('searchTokens', JSON.stringify(tokens));
+
+      await apiRequest(`/documents/${doc.raw.id}/migrate-zk`, {
+        method: 'POST',
+        body: fd,
+      });
+      refreshAll();
+      notify(`"${doc.meta.title}" upgraded to Zero-Knowledge v3 encryption.`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Migration failed', 'error');
+    }
   }
 
   async function openPreview(doc: DecryptedDocView) {
@@ -549,7 +605,7 @@ export function DocumentsPage() {
         tags,
         expiryDate: editExpiry || undefined,
       };
-      const encrypted = await encryptJson(keys.dek, metadata);
+      const encrypted = await encryptJson(keys, metadata, 'document-meta', editDoc.raw.id);
       const tokens = await buildBlindSearchTokens(keys.searchKey, [
         metadata.title,
         metadata.description,
@@ -910,6 +966,11 @@ export function DocumentsPage() {
                         )}
                         <div className="flex flex-wrap items-center gap-1.5 mt-2">
                           <Badge variant="accent">{doc.meta.category}</Badge>
+                          {doc.raw.encryptionVersion === 1 ? (
+                            <Badge variant="warning">Legacy v1</Badge>
+                          ) : (
+                            <Badge variant="success">ZK v{doc.raw.encryptionVersion}</Badge>
+                          )}
                           {doc.meta.expiryDate && (
                             <Badge variant="warning">
                               <Calendar className="w-3 h-3" /> Exp: {doc.meta.expiryDate}
@@ -935,6 +996,11 @@ export function DocumentsPage() {
                   </div>
 
                   <div className="flex flex-wrap items-center justify-end gap-1.5 mt-4 pt-3 border-t border-slate-800/80">
+                    {doc.raw.encryptionVersion === 1 && (
+                      <Button size="sm" variant="secondary" onClick={() => handleMigrateLegacyDoc(doc)}>
+                        Upgrade to ZK
+                      </Button>
+                    )}
                     {(isPdf || isImage) && (
                       <Button size="sm" variant="ghost" onClick={() => openPreview(doc)}>
                         <Eye className="w-3.5 h-3.5" /> Preview

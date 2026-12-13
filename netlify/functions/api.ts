@@ -13,9 +13,14 @@ async function getInitializedApp(): Promise<Express> {
   if (appInstance) return appInstance;
   if (!initPromise) {
     initPromise = (async () => {
-      await initDatabase();
-      appInstance = createApp();
-      return appInstance;
+      try {
+        await initDatabase();
+        appInstance = createApp();
+        return appInstance;
+      } catch (err) {
+        initPromise = null;
+        throw err;
+      }
     })();
   }
   return initPromise;

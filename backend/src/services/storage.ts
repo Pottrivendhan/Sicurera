@@ -16,6 +16,7 @@ import { encryptBufferAtRest, decryptBufferAtRest } from '../utils/crypto.js';
 export interface StorageProvider {
   readonly providerName: 'local' | 'r2' | 's3';
   putEncryptedObject(key: string, plaintextBuffer: Buffer, aadContext: string): Promise<void>;
+  putRawObject(key: string, ciphertextBuffer: Buffer): Promise<void>;
   getDecryptedObject(key: string, aadContext: string): Promise<Buffer>;
   getRawObject?(key: string): Promise<Buffer>;
   deleteObject(key: string): Promise<void>;
@@ -54,10 +55,21 @@ export class LocalStorageProvider implements StorageProvider {
     await fs.writeFile(targetPath, encrypted);
   }
 
+  async putRawObject(key: string, ciphertextBuffer: Buffer): Promise<void> {
+    const targetPath = this.resolveSafePath(key);
+    await fs.mkdir(path.dirname(targetPath), { recursive: true });
+    await fs.writeFile(targetPath, ciphertextBuffer);
+  }
+
   async getDecryptedObject(key: string, aadContext: string): Promise<Buffer> {
     const targetPath = this.resolveSafePath(key);
     const encrypted = await fs.readFile(targetPath);
     return decryptBufferAtRest(encrypted, aadContext);
+  }
+
+  async getRawObject(key: string): Promise<Buffer> {
+    const targetPath = this.resolveSafePath(key);
+    return fs.readFile(targetPath);
   }
 
   async deleteObject(key: string): Promise<void> {
@@ -115,7 +127,7 @@ export class CloudflareR2Provider implements StorageProvider {
   }
 
   async putEncryptedObject(key: string, plaintextBuffer: Buffer, aadContext: string): Promise<void> {
-    // Encrypt with AES-256-GCM before uploading to Cloudflare R2; encryption key stays outside R2.
+    // Legacy v1 path only
     const encrypted = encryptBufferAtRest(plaintextBuffer, aadContext);
     await this.client.send(
       new PutObjectCommand({
@@ -125,6 +137,20 @@ export class CloudflareR2Provider implements StorageProvider {
         ContentType: 'application/octet-stream',
         Metadata: {
           vaultx_encrypted: 'aes-256-gcm-v1',
+        },
+      })
+    );
+  }
+
+  async putRawObject(key: string, ciphertextBuffer: Buffer): Promise<void> {
+    await this.client.send(
+      new PutObjectCommand({
+        Bucket: this.bucket,
+        Key: key,
+        Body: ciphertextBuffer,
+        ContentType: 'application/octet-stream',
+        Metadata: {
+          vaultx_encrypted: 'client-aes-256-gcm-zk',
         },
       })
     );
@@ -245,6 +271,18 @@ class S3PrivateStorageAdapter implements StorageProvider {
     );
   }
 
+  async putRawObject(key: string, ciphertextBuffer: Buffer): Promise<void> {
+    await this.ensureBucket();
+    await this.client.send(
+      new PutObjectCommand({
+        Bucket: this.bucket,
+        Key: key,
+        Body: ciphertextBuffer,
+        ContentType: 'application/octet-stream',
+      })
+    );
+  }
+
   async getDecryptedObject(key: string, aadContext: string): Promise<Buffer> {
     const response = await this.client.send(
       new GetObjectCommand({
@@ -257,6 +295,20 @@ class S3PrivateStorageAdapter implements StorageProvider {
     }
     const bytes = await response.Body.transformToByteArray();
     return decryptBufferAtRest(Buffer.from(bytes), aadContext);
+  }
+
+  async getRawObject(key: string): Promise<Buffer> {
+    const response = await this.client.send(
+      new GetObjectCommand({
+        Bucket: this.bucket,
+        Key: key,
+      })
+    );
+    if (!response.Body) {
+      throw new Error('Object body is empty');
+    }
+    const bytes = await response.Body.transformToByteArray();
+    return Buffer.from(bytes);
   }
 
   async deleteObject(key: string): Promise<void> {

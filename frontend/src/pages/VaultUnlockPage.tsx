@@ -34,6 +34,7 @@ export function VaultUnlockPage() {
   const [recoveryInput, setRecoveryInput] = useState('');
   const [generatedRecoveryKey, setGeneratedRecoveryKey] = useState<string | null>(null);
   const [copiedRecovery, setCopiedRecovery] = useState(false);
+  const [recoveryConfirmed, setRecoveryConfirmed] = useState(false);
   const [showSecret, setShowSecret] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -160,7 +161,25 @@ export function VaultUnlockPage() {
             </Button>
           </div>
 
-          <Button className="w-full" size="lg" onClick={() => navigate('/dashboard')}>
+          <label className="flex items-start gap-2.5 text-xs text-slate-300 mb-5 cursor-pointer p-3 rounded-xl bg-amber-500/5 border border-amber-500/20">
+            <input
+              type="checkbox"
+              checked={recoveryConfirmed}
+              onChange={(e) => setRecoveryConfirmed(e.target.checked)}
+              className="mt-0.5 rounded border-slate-600 bg-black/40 text-[var(--accent-primary)]"
+            />
+            <span>
+              I confirm that I have saved my Recovery Key offline. I understand that Sicurera cannot reset
+              my Master Password or decrypt my vault if both secrets are lost.
+            </span>
+          </label>
+
+          <Button
+            className="w-full"
+            size="lg"
+            disabled={!recoveryConfirmed}
+            onClick={() => navigate('/dashboard')}
+          >
             I Have Saved My Recovery Key — Enter Vault
           </Button>
         </div>
@@ -307,7 +326,7 @@ export function VaultUnlockPage() {
                       autoFocus
                       value={recoveryInput}
                       onChange={(e) => setRecoveryInput(e.target.value)}
-                      placeholder="VX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
+                      placeholder="SR-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX (or VX-...)"
                       className="font-mono uppercase"
                     />
                   </div>

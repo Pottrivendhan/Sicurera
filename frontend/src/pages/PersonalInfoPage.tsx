@@ -93,9 +93,10 @@ export function PersonalInfoPage() {
       for (const raw of query.data!.records) {
         try {
           const data = await decryptJson<DecryptedPersonalInfoPayload>(
-            keys!.dek,
+            keys!,
             raw.encryptedPayload,
-            raw.nonce
+            raw.nonce,
+            'personal-info'
           );
           out.push({ raw, data });
         } catch {
@@ -148,7 +149,7 @@ export function PersonalInfoPage() {
         label: recordLabel.trim(),
         fields: validFields,
       };
-      const encrypted = await encryptJson(keys.dek, payload);
+      const encrypted = await encryptJson(keys, payload, 'personal-info', editingId || undefined);
       const searchTokens = await buildBlindSearchTokens(keys.searchKey, [
         category,
         payload.label,

@@ -4,12 +4,13 @@ import { prisma } from '../db/prisma.js';
 import { requireAuth } from '../middleware/auth.js';
 import { HttpError } from '../middleware/errorHandler.js';
 import { logAuditEvent } from '../services/audit.js';
+import { assertZeroKnowledgeCipherPayload } from '../utils/crypto.js';
 
 export const credentialsRouter = Router();
 credentialsRouter.use(requireAuth);
 
 const payloadSchema = z.object({
-  encryptedPayload: z.string().min(12).max(32000),
+  encryptedPayload: z.string().min(12).max(48000),
   nonce: z.string().min(8).max(128),
   searchTokens: z.array(z.string().max(128)).max(100).optional().default([]),
 });
@@ -75,13 +76,19 @@ credentialsRouter.post('/', async (req, res, next) => {
   try {
     const userId = req.authUser!.id;
     const data = payloadSchema.parse(req.body);
+    let encryptionVersion = 1;
+    try {
+      encryptionVersion = assertZeroKnowledgeCipherPayload(data.encryptedPayload).encryptionVersion;
+    } catch (err) {
+      throw new HttpError(400, err instanceof Error ? err.message : 'Invalid encrypted payload');
+    }
 
     const cred = await prisma.credential.create({
       data: {
         userId,
         encryptedPayload: data.encryptedPayload,
         nonce: data.nonce,
-        encryptionVersion: 1,
+        encryptionVersion,
         searchTokens: data.searchTokens,
       },
     });
@@ -104,6 +111,12 @@ credentialsRouter.patch('/:id', async (req, res, next) => {
   try {
     const userId = req.authUser!.id;
     const data = payloadSchema.parse(req.body);
+    let encryptionVersion = 1;
+    try {
+      encryptionVersion = assertZeroKnowledgeCipherPayload(data.encryptedPayload).encryptionVersion;
+    } catch (err) {
+      throw new HttpError(400, err instanceof Error ? err.message : 'Invalid encrypted payload');
+    }
 
     const existing = await prisma.credential.findFirst({
       where: { id: req.params.id, userId, isDeleted: false },
@@ -117,6 +130,7 @@ credentialsRouter.patch('/:id', async (req, res, next) => {
       data: {
         encryptedPayload: data.encryptedPayload,
         nonce: data.nonce,
+        encryptionVersion,
         searchTokens: data.searchTokens,
       },
     });
