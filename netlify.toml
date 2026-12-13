@@ -4,6 +4,7 @@
 
 [build.environment]
   NPM_FLAGS = "--include=dev"
+  SECRETS_SCAN_OMIT_KEYS = "NODE_ENV,VITE_API_URL,USE_PGLITE,STORAGE_DRIVER,APP_URL,CORS_ORIGIN,USER_STORAGE_QUOTA_GB,GLOBAL_STORAGE_BUDGET_GB,ALLOW_PAID_STORAGE"
 
 [functions]
   directory = "netlify/functions"
