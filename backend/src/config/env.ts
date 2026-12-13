@@ -3,8 +3,15 @@ import dotenv from 'dotenv';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
+function resolveModuleDir(): string {
+  if (typeof import.meta !== 'undefined' && typeof import.meta.url === 'string' && import.meta.url.length > 0) {
+    return path.dirname(fileURLToPath(import.meta.url));
+  }
+  return path.resolve(process.cwd(), 'backend/src/config');
+}
+
+const moduleDir = resolveModuleDir();
+dotenv.config({ path: path.resolve(moduleDir, '../../../.env') });
 dotenv.config();
 
 const isProd =

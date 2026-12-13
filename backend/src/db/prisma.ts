@@ -9,7 +9,14 @@ import pg from 'pg';
 import type { PGlite as PGliteType } from '@electric-sql/pglite';
 import { env } from '../config/env.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+function resolveModuleDir(): string {
+  if (typeof import.meta !== 'undefined' && typeof import.meta.url === 'string' && import.meta.url.length > 0) {
+    return path.dirname(fileURLToPath(import.meta.url));
+  }
+  return path.resolve(process.cwd(), 'backend/src/db');
+}
+
+const moduleDir = resolveModuleDir();
 
 function normalizePgliteRowValues(
   rows: unknown[][],
@@ -186,7 +193,7 @@ export async function initDatabase(): Promise<void> {
         `SELECT EXISTS (SELECT FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'users') AS exists;`
       );
       if (!check.rows[0]?.exists) {
-        const sqlPath = path.resolve(__dirname, '../../prisma/init.sql');
+        const sqlPath = path.resolve(moduleDir, '../../prisma/init.sql');
         const initSql = await fs.readFile(sqlPath, 'utf8');
         await pgliteInstance.exec(initSql);
       }
